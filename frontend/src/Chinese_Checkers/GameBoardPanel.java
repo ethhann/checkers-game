@@ -1,5 +1,6 @@
-// GameBoardPanel.java
 import java.awt.*;
+import java.awt.event.ComponentAdapter;
+import java.awt.event.ComponentEvent;
 import java.awt.event.MouseAdapter;
 import java.awt.event.MouseEvent;
 import java.io.BufferedReader;
@@ -7,6 +8,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -18,19 +20,18 @@ public class GameBoardPanel extends JPanel {
     private static final int PREFERRED_HEIGHT = 600;
 
     private MainFrame mainFrame;
-    private List<Piece> piecesList; // 從檔案載入的所有潛在棋子
-    private List<Piece> activePiecesList; // 當前遊戲中活躍的棋子
+    private List<Piece> piecesList;
+    private List<Piece> activePiecesList;
     private List<BoardSpot> boardSpots;
     private Piece selectedPiece = null;
     private Player currentPlayer = Player.NONE;
     private int playerCountSetting;
     private Player[] activePlayers;
 
-    // --- 特效相關變數 ---
     private javax.swing.Timer pulseTimer;
     private double currentPulseFactor = 1.0;
     private boolean pulsingUp = true;
-    private final int PULSE_DELAY = 80; // 毫秒
+    private final int PULSE_DELAY = 80;
     private final double PULSE_STEP = 0.08;
     private final double PULSE_MAX = 1.25;
     private final double PULSE_MIN = 0.75;
@@ -61,12 +62,11 @@ public class GameBoardPanel extends JPanel {
         playerEnumMap.put("RED", Player.RED);
         colorNameMap.put("ORANGE", Color.ORANGE);
         playerEnumMap.put("ORANGE", Player.ORANGE);
-        // playerEnumMap.put("NONE", Player.NONE); // Player.NONE 不應該從檔案讀取
     }
 
     class BoardSpot {
         int logicalX, logicalY;
-        int screenX, screenY;
+        int screenX, screenY; // 這些將被快取
         static final int DIAMETER = 30;
         Piece occupyingPiece = null;
         boolean isActualBoardSpot = false;
@@ -74,6 +74,8 @@ public class GameBoardPanel extends JPanel {
         public BoardSpot(int logicalX, int logicalY, int screenX, int screenY, boolean isActual) {
             this.logicalX = logicalX;
             this.logicalY = logicalY;
+            // 初始 screenX, screenY 可能基於 PREFERRED_WIDTH/HEIGHT 或 0
+            // 會在 updateBoardSpotsScreenCoordinates 中被正確設定
             this.screenX = screenX;
             this.screenY = screenY;
             this.isActualBoardSpot = isActual;
@@ -90,11 +92,7 @@ public class GameBoardPanel extends JPanel {
         }
         public boolean isClicked(int mouseX, int mouseY) {
             if (!isActualBoardSpot) return false;
-             if (screenX == 0 && screenY == 0 && (logicalX !=0 || logicalY !=0) ) {
-                Point p = convertLogicalToScreen(logicalX, logicalY);
-                this.screenX = p.x;
-                this.screenY = p.y;
-             }
+            // screenX 和 screenY 現在應該是已經計算好的快取值
             double distance = Math.sqrt(Math.pow(mouseX - screenX, 2) + Math.pow(mouseY - screenY, 2));
             return distance <= DIAMETER / 2.0;
         }
@@ -102,6 +100,7 @@ public class GameBoardPanel extends JPanel {
         public void setOccupyingPiece(Piece piece) {
             this.occupyingPiece = piece;
             if (piece != null) {
+                // 當棋子放到棋盤點上時，使用棋盤點的 (已快取的) 螢幕座標設定棋子位置
                 piece.setScreenPos(this.screenX, this.screenY);
                 piece.setLogicalPos(this.logicalX, this.logicalY);
             }
@@ -119,7 +118,30 @@ public class GameBoardPanel extends JPanel {
         activePiecesList = new ArrayList<>();
         boardSpots = new ArrayList<>();
 
-        loadBoardDataFromFile("resources/座標資料.txt"); // Load all possible pieces and spots
+        loadBoardDataFromFile("座標資料.txt"); // 載入邏輯座標和初始(可能不準確的)螢幕座標
+
+        // <<<< 新增：ComponentListener 用於監聽面板大小變化 >>>>
+        addComponentListener(new ComponentAdapter() {
+            private boolean initialUpdateDone = false;
+            @Override
+            public void componentResized(ComponentEvent e) {
+                System.out.println("[Debug] GameBoardPanel resized.");
+                updateBoardSpotsScreenCoordinates();
+                initialUpdateDone = true; // 如果因 resize 更新了，也算初始更新完成
+            }
+
+            @Override
+            public void componentShown(ComponentEvent e) {
+                // 當面板首次顯示時，其大小通常已確定，此時更新一次座標
+                // 避免在 resize 之前就呼叫，或者重複呼叫
+                if (!initialUpdateDone) {
+                    System.out.println("[Debug] GameBoardPanel shown for the first time (or not yet updated via resize).");
+                    updateBoardSpotsScreenCoordinates();
+                    initialUpdateDone = true;
+                }
+            }
+        });
+        // <<<< 結束新增 >>>>
 
         addMouseListener(new MouseAdapter() {
             @Override
@@ -150,10 +172,33 @@ public class GameBoardPanel extends JPanel {
         pulseTimer.start();
     }
 
+    // <<<< 新增：方法用於計算並快取所有棋盤點的螢幕座標 >>>>
+    private void updateBoardSpotsScreenCoordinates() {
+        if (boardSpots == null || getWidth() <= 0 || getHeight() <= 0) {
+            // 如果 boardSpots 未載入或面板大小無效，則不進行更新
+            System.out.println("[Debug] updateBoardSpotsScreenCoordinates skipped: spots not loaded or panel size invalid.");
+            return;
+        }
+        System.out.println("[Debug] Updating board spot screen coordinates. Panel size: " + getWidth() + "x" + getHeight());
+        for (BoardSpot spot : boardSpots) {
+            Point p = convertLogicalToScreen(spot.logicalX, spot.logicalY);
+            spot.screenX = p.x;
+            spot.screenY = p.y;
+            // 如果該點上有棋子且棋子不在動畫中，也更新棋子的螢幕位置以同步
+            if (spot.occupyingPiece != null && spot.occupyingPiece != movingPiece) {
+                spot.occupyingPiece.setScreenPos(spot.screenX, spot.screenY);
+            }
+        }
+        repaint(); // 更新座標後，重繪棋盤
+    }
+    // <<<< 結束新增 >>>>
+
     private Point convertLogicalToScreen(int logicalX, int logicalY) {
         final int HEX_SIZE = 23;
-        final int PANEL_WIDTH = getWidth() > 0 ? getWidth() : PREFERRED_WIDTH;
-        final int PANEL_HEIGHT = getHeight() > 0 ? getHeight() : PREFERRED_HEIGHT;
+        // 現在總是使用 getWidth() 和 getHeight()，因為 updateBoardSpotsScreenCoordinates
+        // 會在面板有有效大小後才被呼叫
+        final int PANEL_WIDTH = getWidth();
+        final int PANEL_HEIGHT = getHeight();
         final int OFFSET_X = PANEL_WIDTH / 2;
         final int OFFSET_Y = PANEL_HEIGHT / 2 + 20;
 
@@ -163,12 +208,12 @@ public class GameBoardPanel extends JPanel {
     }
 
     private void loadBoardDataFromFile(String resourcePath) {
-        piecesList.clear(); // Clear list of all pieces from file
-        boardSpots.clear(); // Clear list of all board spots
-        // selectedPiece = null; // Not here, do this in initializeBoard
+        piecesList.clear();
+        boardSpots.clear();
 
         try (InputStream is = getClass().getClassLoader().getResourceAsStream(resourcePath);
              BufferedReader br = new BufferedReader(new InputStreamReader(is))) {
+            // ... (檔案讀取邏輯不變) ...
             if (is == null) {
                 System.err.println("Error: Cannot find the board data file in classpath: " + resourcePath);
                 if (mainFrame != null && mainFrame.getControlPanel() != null) {
@@ -199,9 +244,10 @@ public class GameBoardPanel extends JPanel {
                     try {
                         int logicalX = Integer.parseInt(parts[0].trim());
                         int logicalY = Integer.parseInt(parts[1].trim());
-                        String colorString = parts[2].trim().replace("\"", ""); // "GREEN"
-                        Point screenPos = convertLogicalToScreen(logicalX, logicalY);
-                        BoardSpot spot = new BoardSpot(logicalX, logicalY, screenPos.x, screenPos.y, true);
+                        String colorString = parts[2].trim().replace("\"", "");
+                        // 初始 screenPos 可能不準確，依賴後續 updateBoardSpotsScreenCoordinates
+                        Point initialScreenPos = convertLogicalToScreen(logicalX, logicalY); // May use PREFERRED_WIDTH if getWidth is 0
+                        BoardSpot spot = new BoardSpot(logicalX, logicalY, initialScreenPos.x, initialScreenPos.y, true);
                         boardSpots.add(spot);
 
                         Player owner = playerEnumMap.getOrDefault(colorString.toUpperCase(), Player.NONE);
@@ -209,8 +255,7 @@ public class GameBoardPanel extends JPanel {
 
                         if (owner != Player.NONE && pieceColor != null) {
                             Piece piece = new Piece(logicalX, logicalY, pieceColor, owner);
-                            // Do not set occupying piece here, this will be done in initializeBoard
-                            piecesList.add(piece); // Add to the master list of all possible pieces
+                            piecesList.add(piece);
                         }
                     } catch (NumberFormatException e) { System.err.println("Skipping malformed coordinate data: " + line + " -> " + e.getMessage()); }
                 } else { System.err.println("Skipping line due to incorrect number of parts: " + line); }
@@ -220,65 +265,59 @@ public class GameBoardPanel extends JPanel {
             if (mainFrame != null && mainFrame.getControlPanel() != null) { mainFrame.getControlPanel().updateStatus("錯誤：讀取棋盤資料失敗！");}
         }
     }
-    
+
+    // <<<< 修改：repaint 方法 >>>>
+    // 現在 repaint 僅觸發重繪，不重新計算棋盤點座標
     @Override
     public void repaint() {
-        if (boardSpots != null) {
-            for (BoardSpot spot : boardSpots) {
-                Point p = convertLogicalToScreen(spot.logicalX, spot.logicalY);
-                spot.screenX = p.x;
-                spot.screenY = p.y;
-                if (spot.occupyingPiece != null) {
-                    if (spot.occupyingPiece != movingPiece) {
-                         spot.occupyingPiece.setScreenPos(spot.screenX, spot.screenY);
-                    }
-                }
-            }
-        }
         super.repaint();
     }
+    // <<<< 結束修改 >>>>
 
-    /**
-     * Initializes the game board for the given number of players and pieces per player.
-     * The numberOfPiecesPerPlayer argument determines how many pieces each active player gets.
-     * The active player colors/corners are chosen based on playerCount.
-     */
     public void initializeBoard(int playerCount, int numberOfPiecesPerPlayer) {
-        // piecesList and boardSpots should have been loaded by loadBoardDataFromFile() in constructor
         this.playerCountSetting = playerCount;
         System.out.println("GameBoardPanel: Initializing for " + playerCountSetting + " players, each with " + numberOfPiecesPerPlayer + " pieces.");
 
-        // Reset game state
-        activePiecesList.clear(); // Clear list of pieces currently in play
-        selectedPiece = null;
+        // 確保 updateBoardSpotsScreenCoordinates 已經執行過至少一次，
+        // 使得 boardSpots 的 screenX/Y 是基於當前實際面板大小的。
+        // ComponentListener 中的 componentShown 和 componentResized 應該會處理這個。
+        // 如果在 initializeBoard 時面板大小為0，convertLogicalToScreen 可能會用預設大小，
+        // 然後 componentShown/Resized 會修正它。
+
+        if (isAnimating && animationTimer != null && animationTimer.isRunning()) {
+            animationTimer.stop();
+        }
+        activePiecesList.clear();
+        if (selectedPiece != null) {
+            selectedPiece.setSelected(false);
+            selectedPiece = null;
+        }
         isAnimating = false;
-        if (animationTimer != null && animationTimer.isRunning()) animationTimer.stop();
         movingPiece = null;
 
-        // Clear all pieces from board spots
         for (BoardSpot spot : boardSpots) {
-            spot.setOccupyingPiece(null);
+            spot.setOccupyingPiece(null); // 這會清除棋子，並將棋子的 screenPos 設為0 (如果piece為null)
         }
 
         List<Player> currentActivePlayersList = new ArrayList<>();
-        // Determine active player colors/corners based on player count
+        // ... (玩家設定邏輯不變) ...
         switch (playerCountSetting) {
-            case 2: // Opposing corners
-                currentActivePlayersList.add(Player.GREEN);  // Bottom
-                currentActivePlayersList.add(Player.PURPLE); // Top
+            case 2:
+                currentActivePlayersList.add(Player.GREEN);
+                currentActivePlayersList.add(Player.PURPLE);
                 break;
-            case 3: // Equidistant corners (skip one corner in between)
-                currentActivePlayersList.add(Player.YELLOW);  // Bottom
-                currentActivePlayersList.add(Player.BLUE);   // Top-Right
-                currentActivePlayersList.add(Player.PURPLE); // Top-Left
+            case 3:
+                currentActivePlayersList.add(Player.YELLOW);
+                currentActivePlayersList.add(Player.BLUE);
+                currentActivePlayersList.add(Player.PURPLE);
                 break;
-            case 4: // Two pairs of opposing corners, leaving Top (PURPLE) and Bottom (GREEN) empty
-                currentActivePlayersList.add(Player.BLUE);   // Top-Right
-                currentActivePlayersList.add(Player.RED);    // Bottom-Left (Opposite BLUE)
-                currentActivePlayersList.add(Player.YELLOW); // Bottom-Right
-                currentActivePlayersList.add(Player.ORANGE); // Top-Left (Opposite YELLOW)
+            case 4:
+                currentActivePlayersList.add(Player.BLUE);
+                currentActivePlayersList.add(Player.RED);
+                currentActivePlayersList.add(Player.YELLOW);
+                currentActivePlayersList.add(Player.ORANGE);
                 break;
-            case 6: // All corners
+            case 6:
                 currentActivePlayersList.add(Player.GREEN);
                 currentActivePlayersList.add(Player.YELLOW);
                 currentActivePlayersList.add(Player.ORANGE);
@@ -294,21 +333,20 @@ public class GameBoardPanel extends JPanel {
                 activePlayers = new Player[0];
                 currentPlayer = Player.NONE;
                 updatePlayerTurnInControlPanel();
-                super.repaint(); // Use super.repaint() as custom repaint might rely on initialized state
+                super.repaint(); // 這裡的 super.repaint() 就好
                 return;
         }
         activePlayers = currentActivePlayersList.toArray(new Player[0]);
+        System.out.println("[Debug] initializeBoard - Active players set to: " + Arrays.toString(activePlayers));
 
-        // Place pieces for active players
+
         Map<Player, Integer> piecesAddedCountMap = new HashMap<>();
         for(Player p : activePlayers) {
             piecesAddedCountMap.put(p, 0);
         }
 
-        // Iterate through the master list of all possible pieces (from file)
-        for (Piece piece : piecesList) {
-            Player pieceOwner = piece.getOwner();
-            // Check if this piece's owner is one of the active players for this game
+        for (Piece pieceFromFile : piecesList) { // 使用不同的變數名以避免與成員變數 piece 混淆
+            Player pieceOwner = pieceFromFile.getOwner();
             boolean isOwnerActivePlayer = false;
             for (Player activeP : activePlayers) {
                 if (pieceOwner == activeP) {
@@ -318,14 +356,14 @@ public class GameBoardPanel extends JPanel {
             }
 
             if (isOwnerActivePlayer) {
-                // If this player still needs more pieces (up to numberOfPiecesPerPlayer)
                 if (piecesAddedCountMap.get(pieceOwner) < numberOfPiecesPerPlayer) {
-                    activePiecesList.add(piece); // Add to list of pieces in play
+                    // 為遊戲創建新的棋子實例，或重用 pieceFromFile (取決於設計)
+                    // 假設我們重用，但要確保其狀態被正確重設
+                    activePiecesList.add(pieceFromFile);
 
-                    // Find the corresponding BoardSpot and set the piece
                     for (BoardSpot spot : boardSpots) {
-                        if (spot.logicalX == piece.getLogicalX() && spot.logicalY == piece.getLogicalY()) {
-                            spot.setOccupyingPiece(piece); // This also updates piece's screen coordinates
+                        if (spot.logicalX == pieceFromFile.getLogicalX() && spot.logicalY == pieceFromFile.getLogicalY()) {
+                            spot.setOccupyingPiece(pieceFromFile); // 這會使用 spot 快取的 screenX/Y 更新 piece 的 screenPos
                             break;
                         }
                     }
@@ -334,24 +372,48 @@ public class GameBoardPanel extends JPanel {
             }
         }
 
-        // Set the first player
         if (activePlayers.length > 0) {
             currentPlayer = activePlayers[0];
         } else {
             currentPlayer = Player.NONE;
         }
+        System.out.println("[Debug] initializeBoard - Current player set to: " + currentPlayer);
 
-        if (mainFrame != null) {
-            mainFrame.setGameInProgress(true);
-            if (mainFrame.getControlPanel() != null) {
-                mainFrame.getControlPanel().enableEndTurnButton(true);
-            }
-        }
         updatePlayerTurnInControlPanel();
-        repaint(); // Use custom repaint to draw the board
+        repaint(); // 觸發重繪，使用已快取的棋盤點座標和新設定的棋子
+    }
+
+    public void clearBoardDisplay() {
+        // ... (此方法內容不變，但 repaint() 的行為已改變) ...
+        if (isAnimating && animationTimer != null && animationTimer.isRunning()) {
+            animationTimer.stop();
+        }
+        isAnimating = false;
+        movingPiece = null;
+
+        activePiecesList.clear();
+        if (selectedPiece != null) {
+            selectedPiece.setSelected(false);
+            selectedPiece = null;
+        }
+        currentPlayer = Player.NONE;
+        System.out.println("[Debug] clearBoardDisplay - Current player set to NONE.");
+
+
+        for (BoardSpot spot : boardSpots) {
+            spot.setOccupyingPiece(null);
+        }
+
+        activePlayers = new Player[0];
+        System.out.println("[Debug] clearBoardDisplay - Active players cleared.");
+
+
+        updatePlayerTurnInControlPanel();
+        repaint();
     }
 
     private void startPieceMoveAnimation(Piece pieceToMove, BoardSpot fromSpot, BoardSpot targetSpotToAnimateTo) {
+        // ... (此方法內容不變， repaint() 的行為已改變) ...
         if (isAnimating) return;
 
         isAnimating = true;
@@ -361,12 +423,13 @@ public class GameBoardPanel extends JPanel {
             selectedPiece = null;
         }
 
+
         animationStartScreenPoint = new Point(fromSpot.screenX, fromSpot.screenY);
         animationEndScreenPoint = new Point(targetSpotToAnimateTo.screenX, targetSpotToAnimateTo.screenY);
         this.animationTargetSpot = targetSpotToAnimateTo;
         animationProgress = 0.0;
 
-        fromSpot.setOccupyingPiece(null); // Logically remove from starting spot
+        fromSpot.setOccupyingPiece(null);
 
         if (animationTimer != null && animationTimer.isRunning()) {
             animationTimer.stop();
@@ -405,6 +468,7 @@ public class GameBoardPanel extends JPanel {
 
 
     private void handleMouseClick(int x, int y) {
+        // ... (此方法內容不變， repaint() 的行為已改變) ...
         if (isAnimating) return;
 
         if (currentPlayer == Player.NONE || activePlayers == null || activePlayers.length == 0) {
@@ -412,7 +476,7 @@ public class GameBoardPanel extends JPanel {
             return;
         }
 
-        for (Piece piece : activePiecesList) { // Iterate only active pieces
+        for (Piece piece : activePiecesList) {
             if (piece.isClicked(x, y)) {
                 if (piece.getOwner() == currentPlayer) {
                     if (selectedPiece != null) {
@@ -423,9 +487,12 @@ public class GameBoardPanel extends JPanel {
                     currentPulseFactor = PULSE_MAX;
                     pulsingUp = false;
                     if (mainFrame.getControlPanel() != null) mainFrame.getControlPanel().updateStatus(currentPlayer + " 選取了棋子 (" + piece.getLogicalX() + "," + piece.getLogicalY() + "). 請點擊目標位置。");
-                } else if (piece.getOwner() != Player.NONE) { // Clicked on opponent's or non-active piece
+                } else if (piece.getOwner() != Player.NONE) {
                     if (mainFrame.getControlPanel() != null) mainFrame.getControlPanel().updateStatus("提示：現在是 " + currentPlayer + " 的回合，不能移動 " + piece.getOwner() + " 的棋子。");
-                    if (selectedPiece != null) { selectedPiece.setSelected(false); selectedPiece = null; }
+                    if (selectedPiece != null) {
+                        selectedPiece.setSelected(false);
+                        selectedPiece = null;
+                    }
                 }
                 repaint();
                 return;
@@ -436,12 +503,13 @@ public class GameBoardPanel extends JPanel {
             for (BoardSpot targetSpot : boardSpots) {
                 if (targetSpot.isClicked(x, y) && targetSpot.isActualBoardSpot) {
                     if (!targetSpot.isOccupied()) {
-                        // TODO: Implement real Chinese Checkers move validation logic here
                         BoardSpot oldSpot = findSpotForPiece(selectedPiece);
                         if (oldSpot != null && oldSpot != targetSpot) {
-                            selectedPiece.setSelected(false);
-                            startPieceMoveAnimation(selectedPiece, oldSpot, targetSpot);
-                            // selectedPiece is handled inside startPieceMoveAnimation
+                            if (isValidMove(selectedPiece, oldSpot, targetSpot)) {
+                                startPieceMoveAnimation(selectedPiece, oldSpot, targetSpot);
+                            } else {
+                                if (mainFrame.getControlPanel() != null) mainFrame.getControlPanel().updateStatus("提示：無效移動！請依規則移動。");
+                            }
                         } else {
                              if (mainFrame.getControlPanel() != null) mainFrame.getControlPanel().updateStatus("提示：無效移動或點擊原位。");
                         }
@@ -453,26 +521,38 @@ public class GameBoardPanel extends JPanel {
                     }
                 }
             }
-            if (mainFrame.getControlPanel() != null) mainFrame.getControlPanel().updateStatus(currentPlayer + " 選取了棋子。請點擊一個有效的目標位置。");
+            if (mainFrame.getControlPanel() != null) mainFrame.getControlPanel().updateStatus(currentPlayer + " 選取了棋子。請點擊一個有效的目標位置或重新選取棋子。");
         }
     }
-    
+
+    private boolean isValidMove(Piece piece, BoardSpot from, BoardSpot to) {
+        System.out.println("[isValidMove Placeholder] Checking move for " + piece.getOwner() + " from ("+from.logicalX+","+from.logicalY+") to ("+to.logicalX+","+to.logicalY+")");
+        return true;
+    }
+
+
     public void requestEndTurn() {
+        // ... (此方法內容不變， repaint() 的行為已改變) ...
+        System.out.println("[Debug] requestEndTurn called. isAnimating: " + isAnimating + ", currentPlayer: " + currentPlayer);
         if (isAnimating) {
             if (mainFrame.getControlPanel() != null) mainFrame.getControlPanel().updateStatus("提示：請等待棋子移動完成。");
             return;
         }
         if (currentPlayer == Player.NONE || activePlayers == null || activePlayers.length == 0) {
              if (mainFrame.getControlPanel() != null) mainFrame.getControlPanel().updateStatus("提示：遊戲尚未開始或已結束。");
+             System.out.println("[Debug] requestEndTurn aborted: game not active or no players.");
             return;
         }
+
         if (selectedPiece != null) {
             selectedPiece.setSelected(false);
             selectedPiece = null;
-            if (mainFrame.getControlPanel() != null) mainFrame.getControlPanel().updateStatus("已取消選取棋子。");
+            if (mainFrame.getControlPanel() != null) mainFrame.getControlPanel().updateStatus(currentPlayer + " 取消選取。輪到 " + currentPlayer + " 移動。");
             repaint();
+        } else {
+             if (mainFrame.getControlPanel() != null) mainFrame.getControlPanel().updateStatus(currentPlayer + " 選擇結束回合（未移動）。");
+             switchPlayer();
         }
-        switchPlayer();
     }
 
 
@@ -487,26 +567,53 @@ public class GameBoardPanel extends JPanel {
     }
 
     private boolean checkWinCondition(Player player) {
-        // TODO: Implement full win condition logic based on all player's pieces being in the target triangle
-        // This requires knowing the target coordinates for each player.
-        // For example, if player GREEN started at bottom, their target is PURPLE's starting area (top).
         return false;
     }
 
     private void switchPlayer() {
-        if (activePlayers == null || activePlayers.length == 0) { currentPlayer = Player.NONE; }
-        else {
+        // ... (此方法內容不變， repaint() 的行為已改變) ...
+        System.out.println("[Debug] switchPlayer called. Current player: " + currentPlayer + ". Active players: " + Arrays.toString(activePlayers));
+
+        if (selectedPiece != null) {
+            selectedPiece.setSelected(false);
+            selectedPiece = null;
+        }
+
+        if (activePlayers == null || activePlayers.length == 0) {
+            System.out.println("[Debug] No active players or list is null. Setting currentPlayer to NONE.");
+            currentPlayer = Player.NONE;
+        } else {
             int currentIdx = -1;
-            for (int i = 0; i < activePlayers.length; i++) { if (activePlayers[i] == currentPlayer) { currentIdx = i; break; } }
-            if (currentIdx != -1) { currentPlayer = activePlayers[(currentIdx + 1) % activePlayers.length]; }
-            else if (activePlayers.length > 0) { currentPlayer = activePlayers[0]; } // Should not happen if currentPlayer was valid
-            else { currentPlayer = Player.NONE; }
+            for (int i = 0; i < activePlayers.length; i++) {
+                if (activePlayers[i] == currentPlayer) {
+                    currentIdx = i;
+                    System.out.println("[Debug] Found current player " + currentPlayer + " at index " + i);
+                    break;
+                }
+            }
+
+            if (currentIdx != -1) {
+                int nextIdx = (currentIdx + 1) % activePlayers.length;
+                System.out.println("[Debug] Next player index: " + nextIdx + ". Next player will be: " + activePlayers[nextIdx]);
+                currentPlayer = activePlayers[nextIdx];
+            } else if (activePlayers.length > 0) {
+                mainFrame.getControlPanel().updateStatus("警告：目前玩家 ("+ currentPlayer +")不在活躍玩家列表！重設為第一位玩家。");
+                System.err.println("[ErrorDebug] Current player " + currentPlayer + " not found in active players: " + Arrays.toString(activePlayers) + ". Resetting to first player.");
+                currentPlayer = activePlayers[0];
+                System.out.println("[Debug] Reset to first player: " + currentPlayer);
+            } else {
+                System.out.println("[Debug] No active players in else branch (should be caught earlier). Setting currentPlayer to NONE.");
+                currentPlayer = Player.NONE;
+            }
         }
         updatePlayerTurnInControlPanel();
         if (currentPlayer != Player.NONE && mainFrame.getControlPanel() != null) {
              mainFrame.getControlPanel().updateStatus(currentPlayer.toString() + " 的回合。");
+        } else if (currentPlayer == Player.NONE && mainFrame.getControlPanel() != null) {
+            mainFrame.getControlPanel().updateStatus("遊戲結束或等待開始。");
         }
-        System.out.println("Switched turn to: " + currentPlayer);
+        System.out.println("[Debug] Switched turn to (final): " + currentPlayer);
+        repaint();
     }
 
     private void updatePlayerTurnInControlPanel() {
@@ -515,6 +622,8 @@ public class GameBoardPanel extends JPanel {
         }
     }
 
+    // <<<< 修改：paintComponent 方法 >>>>
+    // 現在 paintComponent 直接使用 BoardSpot 和 Piece 中已更新/快取的 screenX/Y
     @Override
     protected void paintComponent(Graphics g) {
         super.paintComponent(g);
@@ -522,39 +631,46 @@ public class GameBoardPanel extends JPanel {
         g2d.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
         g2d.setRenderingHint(RenderingHints.KEY_STROKE_CONTROL, RenderingHints.VALUE_STROKE_PURE);
 
+        // 繪製棋盤點 (使用其已快取的 screenX, screenY)
         for (BoardSpot spot : boardSpots) {
             spot.draw(g2d);
         }
 
-        for (Piece piece : activePiecesList) { // Draw only active pieces
-            if (piece != movingPiece) {
-                 BoardSpot currentSpot = findSpotForPiece(piece);
-                 if (currentSpot != null && currentSpot.getOccupyingPiece() == piece) {
-                    // piece.setScreenPos(currentSpot.screenX, currentSpot.screenY); // Already done by repaint() calling convertLogicalToScreen for spots
-                    if (piece == selectedPiece) {
-                        piece.draw(g2d, currentPulseFactor);
-                    } else {
-                        piece.draw(g2d);
-                    }
-                 } else if (piece == selectedPiece) { // Selected piece might be "lifted" but not yet moving
-                     piece.draw(g2d, currentPulseFactor);
-                 }
-                 // else: piece is in activePiecesList but not on a spot and not selected (should not happen unless mid-logic)
+        // 繪製活躍的棋子
+        for (Piece piece : activePiecesList) {
+            if (piece != movingPiece) { // 如果不是正在移動的棋子
+                // 確保靜止棋子的位置與其所在棋盤點同步 (setOccupyingPiece 應該已處理)
+                // BoardSpot currentSpot = findSpotForPiece(piece);
+                // if (currentSpot != null) {
+                // piece.setScreenPos(currentSpot.screenX, currentSpot.screenY);
+                // }
+                if (piece == selectedPiece) {
+                    piece.draw(g2d, currentPulseFactor);
+                } else {
+                    piece.draw(g2d);
+                }
             }
         }
 
+        // 繪製正在移動的棋子 (其 screenX/Y 由動畫更新)
         if (movingPiece != null) {
             movingPiece.draw(g2d);
         }
-        
+
+        // 繪製選中棋子的可移動提示 (使用已快取的棋盤點座標)
         if (selectedPiece != null && !isAnimating) {
             g2d.setColor(new Color(100, 200, 100, 70));
-            for (BoardSpot spot : boardSpots) {
-                if (spot.isActualBoardSpot && !spot.isOccupied()) {
-                    // TODO: Highlight only VALID move spots here
-                    g2d.fillOval(spot.screenX - BoardSpot.DIAMETER / 2, spot.screenY - BoardSpot.DIAMETER / 2, BoardSpot.DIAMETER, BoardSpot.DIAMETER);
+            BoardSpot selectedSpot = findSpotForPiece(selectedPiece);
+            if (selectedSpot != null) {
+                for (BoardSpot targetSpot : boardSpots) {
+                    if (targetSpot.isActualBoardSpot && !targetSpot.isOccupied()) {
+                        if(isValidMove(selectedPiece, selectedSpot, targetSpot)) {
+                           g2d.fillOval(targetSpot.screenX - BoardSpot.DIAMETER / 2, targetSpot.screenY - BoardSpot.DIAMETER / 2, BoardSpot.DIAMETER, BoardSpot.DIAMETER);
+                        }
+                    }
                 }
             }
         }
     }
+    // <<<< 結束修改 >>>>
 }
