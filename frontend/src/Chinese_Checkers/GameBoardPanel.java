@@ -672,5 +672,4 @@ public class GameBoardPanel extends JPanel {
             }
         }
     }
-    // <<<< 結束修改 >>>>
 }

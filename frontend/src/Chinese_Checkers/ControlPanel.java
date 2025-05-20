@@ -53,6 +53,7 @@ public class ControlPanel extends JPanel {
         });
         add(endTurnButton, gbc);
         
+        /* 
         undoButton = new JButton("悔棋 (U) - 待實作");
         undoButton.setMnemonic(KeyEvent.VK_U);
         undoButton.setPreferredSize(buttonSize);
@@ -62,6 +63,7 @@ public class ControlPanel extends JPanel {
              updateStatus("提示：悔棋功能正在開發中。");
         });
         add(undoButton, gbc);
+        */
 
         gbc.weighty = 0.1;
         add(Box.createVerticalGlue(), gbc);
@@ -103,7 +105,9 @@ public class ControlPanel extends JPanel {
     }
     // <<<< 結束新增
     
+    /*
     public void enableUndoButton(boolean enable) {
         // undoButton.setEnabled(enable); // 當悔棋功能完成時啟用
     }
+    */
 }
