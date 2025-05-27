@@ -44,14 +44,11 @@ public class MainFrame extends JFrame {
         newGameItem.setAccelerator(KeyStroke.getKeyStroke(KeyEvent.VK_N, ActionEvent.CTRL_MASK));
         newGameItem.addActionListener(e -> startNewGame());
         gameMenu.add(newGameItem);
-
-        // <<<< 新增：在選單中加入 "結束目前遊戲" 選項
-        JMenuItem endGameItem = new JMenuItem("結束目前遊戲 (Q)"); // 您可以根據ControlPanel中的助記鍵調整
-        // endGameItem.setMnemonic(KeyEvent.VK_Q); // 可選，若按鈕已有相同助記鍵則此處可省略或用不同
+        
+        JMenuItem endGameItem = new JMenuItem("結束目前遊戲 (Q)");
         endGameItem.addActionListener(e -> requestEndGame());
         gameMenu.add(endGameItem);
-        // <<<< 結束新增
-
+        
         gameMenu.addSeparator();
 
         JMenuItem exitItem = new JMenuItem("離開 (X)", KeyEvent.VK_X);
@@ -88,15 +85,16 @@ public class MainFrame extends JFrame {
             
             controlPanel.updateStatus("遊戲開始！ 玩家數: " + playerCount);
             gameBoardPanel.initializeBoard(playerCount, pieceCount);
+            
+            Player[] activePlayers = gameBoardPanel.getActivePlayers();
+            controlPanel.setupAiButtons(activePlayers);
+
             gameInProgress = true;
-            controlPanel.enableEndTurnButton(true);
-            controlPanel.enableEndGameButton(true); // <<<< 新增：啟用結束遊戲按鈕
+            controlPanel.enableEndGameButton(true);
         } else {
             controlPanel.updateStatus("遊戲設定已取消。請點擊「新遊戲」開始。");
-            // 如果沒有遊戲正在進行，則確保按鈕是禁用的
             if (!gameInProgress) {
-                 controlPanel.enableEndTurnButton(false);
-                 controlPanel.enableEndGameButton(false); // <<<< 新增：若取消設定且無遊戲則禁用
+                 controlPanel.enableEndGameButton(false);
             }
         }
     }
@@ -119,7 +117,6 @@ public class MainFrame extends JFrame {
             if (response == JOptionPane.NO_OPTION || response == JOptionPane.CLOSED_OPTION) {
                 return;
             }
-            // 若選擇是，則清理當前遊戲狀態
             performGameCleanup("準備開始新遊戲..."); 
         }
         showGameSetup();
@@ -127,12 +124,9 @@ public class MainFrame extends JFrame {
     
     public void setGameInProgress(boolean status) {
         this.gameInProgress = status;
-        // 同步按鈕狀態
         controlPanel.enableEndGameButton(status);
-        controlPanel.enableEndTurnButton(status); // 通常結束回合按鈕也與遊戲進程相關
     }
 
-    // <<<< 新增：請求結束遊戲的方法
     public void requestEndGame() {
         if (!gameInProgress) {
             controlPanel.updateStatus("提示：目前沒有遊戲在進行中。");
@@ -148,20 +142,22 @@ public class MainFrame extends JFrame {
             performGameCleanup("遊戲已由玩家手動結束。\n請點擊「新遊戲」開始。");
         }
     }
-    // <<<< 結束新增
-
-    // <<<< 新增：清理遊戲狀態的方法
+    
     private void performGameCleanup(String statusMessage) {
-        gameInProgress = false; // 更新遊戲狀態標記
-        controlPanel.enableEndTurnButton(false);
+        gameInProgress = false;
         controlPanel.enableEndGameButton(false);
+        controlPanel.clearAiButtons();
         controlPanel.updateStatus(statusMessage);
         if (gameBoardPanel != null) {
-            gameBoardPanel.clearBoardDisplay(); // 呼叫GameBoardPanel中的清理方法
+            gameBoardPanel.clearBoardDisplay();
         }
-        controlPanel.updateCurrentPlayer("---"); // 重設當前玩家顯示
+        controlPanel.updateCurrentPlayer(Player.NONE);
+
+        // <<<< 新增：確保遊戲選單在清理後恢復啟用 >>>>
+        if (getJMenuBar() != null && getJMenuBar().getMenuCount() > 0) {
+            getJMenuBar().getMenu(0).setEnabled(true);
+        }
     }
-    // <<<< 結束新增
 
     public void showRules() {
         JDialog rulesDialog = new JDialog(this, "遊戲規則", true);
@@ -203,6 +199,20 @@ public class MainFrame extends JFrame {
                 "關於跳棋遊戲",
                 JOptionPane.INFORMATION_MESSAGE);
     }
+    
+    // <<<< 新增：AI 對戰的進入點方法 >>>>
+    public void startAiBattle() {
+        System.out.println("[Debug] AI Battle has been started by the user.");
+        // 在此處您可以開始您的 AI 對戰循環。
+        // 為避免凍結 GUI，複雜的遊戲循環建議在新執行緒(Thread)中執行。
+        
+        // 禁用「遊戲」選單，防止使用者干擾
+        if (getJMenuBar() != null && getJMenuBar().getMenuCount() > 0) {
+            getJMenuBar().getMenu(0).setEnabled(false);
+        }
+        controlPanel.updateStatus("AI 對戰中...");
+    }
+    // <<<< 結束新增 >>>>
 
     public void notifyGameOver(Player winner) {
         String gameOverMessage;
@@ -212,20 +222,16 @@ public class MainFrame extends JFrame {
             gameOverMessage = "恭喜玩家 " + winner.toString() + " 獲勝！";
         }
         
-        // 先顯示遊戲結束的訊息
         JOptionPane.showMessageDialog(this, gameOverMessage, "遊戲結束", JOptionPane.INFORMATION_MESSAGE);
-
-        // 然後詢問是否開始新遊戲
+        
         int response = JOptionPane.showConfirmDialog(this,
                 "遊戲已結束。要開始新的一局嗎？",
                 "開始新遊戲？",
                 JOptionPane.YES_NO_OPTION);
 
         if (response == JOptionPane.YES_OPTION) {
-            // startNewGame 會處理 performGameCleanup (如果前一局遊戲在進行中)
             startNewGame();
         } else {
-            // 如果不開始新遊戲，則執行清理並顯示最終的遊戲結束訊息
             performGameCleanup(gameOverMessage + "\n請點擊「新遊戲」開始新局。");
         }
     }
